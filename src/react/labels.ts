@@ -29,7 +29,6 @@ export interface Labels {
   suggestionCount: (count: number) => string
   loadingValues: string
   moreValues: (count: number) => string
-  available: (count: number) => string
   dismiss: string
   notFoundTitle: (label: string, regex: boolean) => string
   notFoundBody: (label: string, value: string, regex: boolean, negative: boolean, hasMatches: boolean) => string
@@ -112,7 +111,6 @@ export const defaultLabels: Labels = {
   loadingValues: 'Loading values…',
   useFix: (query) => `Change the filter to ${query} and run it`,
   moreValues: (count) => `${count.toLocaleString('en-US')} more. Keep typing to narrow the list.`,
-  available: (count) => `${count.toLocaleString('en-US')} available`,
   dismiss: 'Dismiss',
   notFoundTitle: (label, regex) => (regex ? `No ${label} matches` : `No ${label} is exactly`),
   notFoundBody: (_label, value, regex, negative, hasMatches) => {

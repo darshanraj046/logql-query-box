@@ -96,6 +96,7 @@ export function parse(src: string, schema: ResolvedSchema, known: Map<string, Ma
         if (pieces.length > 1) return C(schema.lineField, neg ? 'not_regex' : 'regex', pieces.map(reEsc).join('.*'))
         return C(schema.lineField, neg ? 'not_contains' : 'contains', pieces[0])
       }
+      if (t.exact) return C(schema.lineField, neg ? 'neq' : 'eq', v)
       return C(schema.lineField, neg ? 'not_contains' : 'contains', v)
     }
     if (t.kind === 'regex') {

@@ -1096,6 +1096,10 @@
   background: var(--lqb-accent-soft);
 }
 
+.lqb-v-bar .lqb-sg .lqb-key {
+  margin-block: -4px;
+}
+
 .lqb-v-bar .lqb-sg[aria-selected='true'] .lqb-sg-ic {
   color: var(--lqb-accent);
 }
@@ -1117,10 +1121,6 @@
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--lqb-muted);
-}
-
-.lqb-v-bar .lqb-sg-count {
-  font-weight: 500;
 }
 
 .lqb-v-bar .lqb-sg-note,
@@ -1851,25 +1851,73 @@
   border-color: var(--lqb-accent);
 }
 
+.lqb-fixes {
+  display: contents;
+}
+
 .lqb-bar-layer > .lqb-error {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  color: var(--lqb-fg);
+  gap: 6px 10px;
+  padding: 6px 8px 6px 10px;
   background: var(--lqb-surface);
   border: 1px solid var(--lqb-line-strong);
-  border-radius: 10px;
-  font-size: 12px;
-  line-height: 18px;
+  border-radius: 8px;
+  font-family: var(--lqb-font-mono);
+  font-size: var(--lqb-bar-font-size);
+  font-weight: var(--lqb-bar-font-weight);
+  line-height: 20px;
+  color: var(--lqb-fg);
 }
 
 .lqb-bar-layer > .lqb-error .lqb-err-ic {
-  background: color-mix(in srgb, var(--lqb-lv-error) 12%, transparent);
   color: var(--lqb-lv-error);
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--lqb-lv-error) 12%, transparent);
+  line-height: 18px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .lqb-bar-layer > .lqb-error .lqb-err-text {
-  flex: 1;
   min-width: 0;
+  margin-right: 6px;
+}
+
+.lqb-bar-layer > .lqb-error .lqb-fixes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.lqb-bar-layer > .lqb-error .lqb-fix {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  margin: 0;
+  padding: 0 8px;
+  border: 1px solid var(--lqb-line-strong);
+  border-radius: 6px;
+  background: none;
+  color: var(--lqb-fg);
+  font-family: inherit;
+  font-weight: inherit;
+  font-size: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.lqb-bar-layer > .lqb-error .lqb-fix:first-child {
+  border-color: var(--lqb-accent);
+  color: var(--lqb-accent);
+}
+
+.lqb-bar-layer > .lqb-error .lqb-fix:hover {
+  background: var(--lqb-accent-soft);
 }

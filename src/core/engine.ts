@@ -4,8 +4,8 @@ import { activeValues, appendTerm, clearField, editSpans, facetEdit, quoteValue,
 import { parse } from './parse'
 import { isRiskyRegex, reEsc, regexError, toJsRegex } from './regex'
 import { defaultSchema, resolveSchema, type ResolvedSchema, type Schema } from './schema'
-import { suggest, tokenAtCaret, type KnownValues } from './suggest'
-import { tokenize } from './tokenize'
+import { innerQuotes, suggest, tokenAtCaret, type KnownValues } from './suggest'
+import { tokenize, eqTerm } from './tokenize'
 import { activeTree, condProblem, evaluate, expandGroups, hasRiskyRegex, isNegative, problems, toFilter, valOf } from './tree'
 import type { Analysis, CompileResult, Cond, FieldValues, LogRecord, ParseResult, QueryNode, Span, SuggestExtras, SuggestionList, UnknownValue, ValuePart } from './types'
 
@@ -82,8 +82,15 @@ export function createEngine(options: EngineOptions = {}): Engine {
     isNegative,
     analyze(query) {
       const parsed = parseQuery(query)
-      const blocked = (error: string, errorAt?: Span, fix?: string): Analysis => ({ query, parsed, error, errorAt, fix, tree: null, logql: NO_LOGQL, filter: null, riskyRegex: false, unknownValues: [] })
-      if (parsed.error) return blocked(parsed.error, parsed.errorAt)
+      const blocked = (error: string, errorAt?: Span, fix?: string, fixLabel?: string): Analysis => ({ query, parsed, error, errorAt, fix, fixLabel, tree: null, logql: NO_LOGQL, filter: null, riskyRegex: false, unknownValues: [] })
+      const loose = innerQuotes(query, schema)
+      if (loose) return blocked('Quotes inside your text need a backslash: \\"', [loose.at, loose.at + 1], loose.fix, 'Treat them as text')
+      if (parsed.error) {
+        const at = parsed.errorAt?.[0]
+        const before = at === undefined ? '' : query.slice(0, at).trimEnd()
+        if (at !== undefined && query.slice(at) === '"' && before.endsWith('"')) return { ...blocked('Extra " at the end', parsed.errorAt, before, 'Remove it'), otherFix: { fix: `${before.slice(0, -1)}\\""`, label: 'Keep it as text' } }
+        return blocked(parsed.error, parsed.errorAt)
+      }
       const firstBad = (n: QueryNode): Cond | null => (n.type === 'cond' ? (condProblem(n) ? n : null) : n.children.reduce<Cond | null>((hit, c) => hit ?? firstBad(c), null))
       const n = problems(parsed.root as QueryNode).length ? firstBad(parsed.root as QueryNode) : null
       if (n) {
@@ -156,7 +163,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
         const line = schema.fields.get(schema.lineField)?.primary
         if (t && line) {
           const raw = query.slice(t.s, t.e)
-          freeText = { value: raw, fix: `${query.slice(0, t.s)}${line} = ${raw}${query.slice(t.e)}` }
+          freeText = { value: raw, fix: `${query.slice(0, t.s)}${line} contains ${raw}${query.slice(t.e)}` }
         }
       }
       return { query, parsed, error, tree, logql, filter: tree ? toFilter(tree) : null, riskyRegex: !!tree && hasRiskyRegex(tree), unknownValues, freeText }
@@ -173,6 +180,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
         if (n.type === 'group') return n.children.forEach(walk)
         if (n.field !== schema.lineField) return
         if (n.op === 'contains') sources.push({ s: reEsc(valOf(n)), ci: !matchCase })
+        else if (n.op === 'eq') sources.push({ s: `^${reEsc(valOf(n))}$`, ci: !matchCase })
         else if (n.op === 'regex' && !isRiskyRegex(valOf(n))) {
           const re = toJsRegex(valOf(n), false, false)
           sources.push({ s: re.source, ci: !matchCase || re.flags.includes('i') })
@@ -243,12 +251,12 @@ export function createEngine(options: EngineOptions = {}): Engine {
       let last = 0
       for (const t of tokenize(q, schema).toks) {
         if (t.t !== 'term' || !t.field) continue
-        const op = /([A-Za-z_][A-Za-z0-9_.]*)\s*(!=|!~|=~|=)\s*/y
+        const op = eqTerm()
         op.lastIndex = q[t.s] === '-' ? t.s + 1 : t.s
         const m = op.exec(q)
         if (!m) continue
         const values = t.parts && schema.operator === '=' ? t.parts.map((p) => (p.wild ? p.v : quoteValue(p.v))).join(', ') : q.slice(m.index + m[0].length, t.e)
-        const text = `${m[1]} ${m[2]} ${values}`
+        const text = `${m[1]} ${m[2].trim()} ${values}`
         if (text === q.slice(m.index, t.e)) continue
         out += q.slice(last, m.index) + text
         last = t.e

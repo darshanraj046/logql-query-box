@@ -638,8 +638,9 @@ describe('parsed line field', () => {
     expect(logql('-debug')).toEqual(['{index="a"}\n  | json content | __error__=""\n  | content!~"(?is).*debug.*"'])
   })
 
-  it.each(['"said \\"hi"', '"C:\\\\temp"', 'a/b', 'caf\u00e9', '"a&b"', '"a+b"', '"tab\there"'])('has no raw filter when encoders may escape %s', (q) => {
-    expect(logql(q)[0]).not.toContain('|~')
+  it.each(['"said \\"hi"', '"C:\\\\temp"', 'a/b', 'caf\u00e9', '"a&b"', '"a+b"', '"tab\there"'])('keeps characters an encoder may escape out of the raw filter for %s', (q) => {
+    const hint = /\|~ "\(\?i\)([^"]*)"/.exec(logql(q)[0])?.[1]
+    if (hint !== undefined) expect(hint).toMatch(/^[\w .:,;=-]+$/)
   })
 
   it('has no raw filter for a regex', () => {

@@ -8,6 +8,8 @@ export function chipText(n: QueryNode, schema: ResolvedSchema): string {
   const L = listOf(n)
   if (n.field === schema.lineField) {
     if (n.op === 'contains') return `“${v}”`
+    if (n.op === 'eq') return `is “${v}”`
+    if (n.op === 'neq') return `is not “${v}”`
     if (n.op === 'not_contains') return `not “${v}”`
     if (n.op === 'regex') return `/${v}/`
     return `not /${v}/`

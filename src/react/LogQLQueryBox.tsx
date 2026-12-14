@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { chipLabel, createEngine, reEsc, type Analysis, type Span, type Engine, type FieldValue, type FieldValues, type SavedQuery, type Schema, type Suggestion } from '../core'
+import { openLineQuote } from '../core/suggest'
 import { HelpDialog } from './HelpDialog'
 import { FIELD_ICONS } from './icons'
 import { defaultExamples, defaultLabels, defaultNotes, defaultSyntax, type Labels } from './labels'
@@ -241,7 +242,7 @@ export const LogQLQueryBox = forwardRef<LogQLQueryBoxHandle, LogQLQueryBoxProps>
   const valueField = sugg?.field
   const search = searchValues && valueField ? (sugg?.search ?? '') : ''
   const waiting = !!valueField && loading.includes(valueField)
-  const note = sugg?.note ?? (bar && analysis.error ? analysis.error : undefined)
+  const note = sugg?.note
   const unknown = query === checked && muted !== query && interactive ? analysis.unknownValues[0] : undefined
   const unknownField = unknown ? engine.schema.fields.get(unknown.field) : undefined
   const unknownLabel = unknown ? (unknownField?.label ?? unknown.field) : ''
@@ -597,6 +598,13 @@ export const LogQLQueryBox = forwardRef<LogQLQueryBoxHandle, LogQLQueryBoxProps>
       else commit(fixes[pickedFix].next)
       return
     }
+    const { selectionStart: s, selectionEnd: end } = e.currentTarget
+    if (e.key === '"' && s === end && query[s] === '"' && query[s - 1] !== '\\' && (query.slice(0, s).replace(/\\./g, '').split('"').length - 1) % 2) {
+      e.preventDefault()
+      e.currentTarget.setSelectionRange(s + 1, s + 1)
+      setMenu({ caret: s + 1, at: 0 })
+      return
+    }
     if (e.key === 'ArrowDown') {
       if (open) {
         e.preventDefault()
@@ -700,12 +708,16 @@ export const LogQLQueryBox = forwardRef<LogQLQueryBoxHandle, LogQLQueryBoxProps>
   const themeAttr = theme === 'auto' ? undefined : theme
   const blurb = description === undefined ? labels.description : description
 
+  const operatorOf = (it: Suggestion) => (it.kind === 'operator' ? /^\S+ (=~|!~|!=|=|not contains|contains)$/.exec(it.label)?.[1] : undefined)
+
   const row = (it: Suggestion, i: number) => {
     const selected = i === at
+    const op = operatorOf(it)
     return (
       <div
         key={`${it.kind}-${it.label}-${i}`}
         className="lqb-sg"
+        aria-label={op ? `${it.label}, ${it.hint}` : undefined}
         role="option"
         id={optionId(i)}
         aria-selected={selected}
@@ -716,14 +728,14 @@ export const LogQLQueryBox = forwardRef<LogQLQueryBoxHandle, LogQLQueryBoxProps>
         }}
       >
         {it.icon && FIELD_ICONS[it.icon] && (
-          <span className="lqb-sg-ic" aria-hidden="true" style={it.iconColor ? ({ color: it.iconColor } as CSSProperties) : undefined}>
+          <span className="lqb-sg-ic" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
               {FIELD_ICONS[it.icon]}
             </svg>
           </span>
         )}
         {it.color && <i style={{ '--lqb-c': it.color } as CSSProperties} />}
-        <code>{it.label}</code>
+        <code>{op ?? it.label}</code>
         {it.sub && <span className="lqb-hint lqb-sub">{it.sub}</span>}
         <span className="lqb-hint">{it.kind === 'value' && !showValueCounts ? '' : (it.hint ?? '')}</span>
         {bar && selected && it.kind === 'value' && <kbd className="lqb-key">Enter</kbd>}
@@ -751,6 +763,15 @@ export const LogQLQueryBox = forwardRef<LogQLQueryBoxHandle, LogQLQueryBoxProps>
       disabled={disabled}
       readOnly={readOnly}
       value={query}
+      onPaste={(e) => {
+        const { selectionStart: s, selectionEnd: end } = e.currentTarget
+        const text = e.clipboardData.getData('text/plain')
+        if (!/["\\]/.test(text) || !openLineQuote(query.slice(0, s), engine.schema)) return
+        e.preventDefault()
+        const safe = text.replace(/[\\"]/g, '\\$&')
+        pendingCaret.current = s + safe.length
+        change(query.slice(0, s) + safe + query.slice(end))
+      }}
       onChange={(e) => {
         change(e.target.value)
         if (interactive) setMenu({ caret: e.target.selectionStart ?? e.target.value.length, at: 0 })
@@ -784,7 +805,6 @@ export const LogQLQueryBox = forwardRef<LogQLQueryBoxHandle, LogQLQueryBoxProps>
           {sugg.head && (
             <div className="lqb-sg-h" aria-hidden="true">
               <span>{tint(sugg.head)}</span>
-              {sugg.count != null && <span className="lqb-sg-count">{labels.available(sugg.count)}</span>}
             </div>
           )}
           {sugg.items.map((it, i) => row(it, i))}
@@ -903,17 +923,19 @@ export const LogQLQueryBox = forwardRef<LogQLQueryBoxHandle, LogQLQueryBoxProps>
   const errorBox = analysis.error && (
     <div className="lqb-error" id={errorId} role="alert">
       {bar && (
-        <span className="lqb-nf-ic lqb-err-ic" aria-hidden="true">
-          <svg {...ICON} width={14} height={14}>
-            {FIELD_ICONS.error}
-          </svg>
+        <span className="lqb-err-ic" aria-hidden="true">
+          !
         </span>
       )}
       <span className="lqb-err-text">{analysis.error}</span>
       {analysis.fix != null && interactive && (
-        <button type="button" className="lqb-fix" aria-label={labels.useFix(analysis.fix)} onClick={() => commit(analysis.fix as string)}>
-          {analysis.fix}
-        </button>
+        <div className="lqb-fixes">
+          {[{ fix: analysis.fix, label: analysis.fixLabel }, ...(analysis.otherFix ? [analysis.otherFix] : [])].map(({ fix, label }) => (
+            <button key={fix} type="button" className="lqb-fix" aria-label={labels.useFix(fix as string)} onMouseDown={(e) => e.preventDefault()} onClick={() => commit(fix as string)}>
+              {bar ? (label ?? `Use ${fix}`) : fix}
+            </button>
+          ))}
+        </div>
       )}
     </div>
   )
@@ -983,7 +1005,7 @@ export const LogQLQueryBox = forwardRef<LogQLQueryBoxHandle, LogQLQueryBoxProps>
     const paint = (text: string, key: string): ReactNode[] => {
       const out: ReactNode[] = []
       let last = 0
-      for (const m of text.matchAll(/(^|[\s(,])(-?)([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=|:))/g)) {
+      for (const m of text.matchAll(/(^|[\s(,])(-?)([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=|:)|\s+(?:not\s+)?contains(?![^\s\x22]))/g)) {
         if (!engine.schema.alias.has(m[3].toLowerCase())) continue
         const s = (m.index as number) + m[1].length + m[2].length
         out.push(
@@ -1016,7 +1038,7 @@ export const LogQLQueryBox = forwardRef<LogQLQueryBoxHandle, LogQLQueryBoxProps>
       stack && !bad && query.includes('\n')
         ? query.split('\n').map(flat).filter(Boolean)
         : !bad && analysis.parsed.children.length
-          ? analysis.parsed.children.map((n) => flat((n.spans as Span[]).map(([a, b]) => query.slice(a, b)).join(' ')))
+          ? analysis.parsed.children.map((n) => (/\sAND\s+$/.test(query.slice(0, (n.spans as Span[])[0][0])) ? 'AND ' : '') + flat((n.spans as Span[]).map(([a, b]) => query.slice(a, b)).join(' ')))
           : [flat(query)]
     const pieces = raw.map((l) => l.replace(/,$/, ''))
     const autoName = analysis.parsed.children

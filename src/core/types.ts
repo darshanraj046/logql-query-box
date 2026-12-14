@@ -55,6 +55,7 @@ export interface Token {
   value?: string
   parts?: ValuePart[]
   quotes?: Span[]
+  exact?: boolean
 }
 
 export interface TokenizeResult {
@@ -80,6 +81,8 @@ export interface Analysis {
   error: string | null
   errorAt?: Span
   fix?: string
+  fixLabel?: string
+  otherFix?: { fix: string; label: string }
   tree: QueryNode | null
   logql: CompileResult
   filter: ApiFilter | null
@@ -115,7 +118,6 @@ export interface Suggestion {
   caret?: number
   whole?: string
   icon?: string
-  iconColor?: string
 }
 
 export interface SuggestionList {
@@ -127,7 +129,6 @@ export interface SuggestionList {
   note?: string
   search?: string
   more?: number
-  count?: number
   finished?: boolean
   back?: [number, number]
 }

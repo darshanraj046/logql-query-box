@@ -4,6 +4,19 @@
 import { forwardRef, useEffect as useEffect2, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef as useRef2, useState } from "react";
 import { chipLabel, createEngine, reEsc } from "./core.js";
 
+// src/core/tokenize.ts
+var WORD_OP = String.raw`\s+(?:not\s+)?contains(?![^\s"])`;
+var eqTerm = (colon = false) => new RegExp(String.raw`([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=${colon ? "|:" : ""})|${WORD_OP})\s*`, "y");
+var FIELD_EQ = eqTerm(true);
+
+// src/core/suggest.ts
+var FIELD_TERM_EQ = new RegExp(String.raw`^([A-Za-z_][A-Za-z0-9_.]*)((?:\s*(?:!=|!~|=~|=|:)|${WORD_OP})\s*)([\s\S]*)$`);
+var OPEN_QUOTE = new RegExp(String.raw`(?:^|[\s(])-?([A-Za-z_][A-Za-z0-9_.]*)(\s*!?=|${WORD_OP})\s*"$`);
+function openLineQuote(before, schema) {
+  const m = schema.operator === "=" ? OPEN_QUOTE.exec(before) : null;
+  return m && schema.alias.get(m[1].toLowerCase()) === schema.lineField ? m[2].trim() : null;
+}
+
 // src/react/HelpDialog.tsx
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -182,7 +195,6 @@ var defaultLabels = {
   loadingValues: "Loading values\u2026",
   useFix: (query) => `Change the filter to ${query} and run it`,
   moreValues: (count) => `${count.toLocaleString("en-US")} more. Keep typing to narrow the list.`,
-  available: (count) => `${count.toLocaleString("en-US")} available`,
   dismiss: "Dismiss",
   notFoundTitle: (label, regex) => regex ? `No ${label} matches` : `No ${label} is exactly`,
   notFoundBody: (_label, value, regex, negative, hasMatches) => {
@@ -415,7 +427,7 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
   const valueField = sugg?.field;
   const search = searchValues && valueField ? sugg?.search ?? "" : "";
   const waiting = !!valueField && loading.includes(valueField);
-  const note = sugg?.note ?? (bar && analysis.error ? analysis.error : void 0);
+  const note = sugg?.note;
   const unknown = query === checked && muted !== query && interactive ? analysis.unknownValues[0] : void 0;
   const unknownField = unknown ? engine.schema.fields.get(unknown.field) : void 0;
   const unknownLabel = unknown ? unknownField?.label ?? unknown.field : "";
@@ -727,6 +739,13 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
       else commit(fixes[pickedFix].next);
       return;
     }
+    const { selectionStart: s, selectionEnd: end } = e.currentTarget;
+    if (e.key === '"' && s === end && query[s] === '"' && query[s - 1] !== "\\" && (query.slice(0, s).replace(/\\./g, "").split('"').length - 1) % 2) {
+      e.preventDefault();
+      e.currentTarget.setSelectionRange(s + 1, s + 1);
+      setMenu({ caret: s + 1, at: 0 });
+      return;
+    }
     if (e.key === "ArrowDown") {
       if (open) {
         e.preventDefault();
@@ -759,10 +778,10 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
     } else if (e.key === "Escape") {
       if (shown && sugg?.back) {
         e.stopPropagation();
-        const [s, end] = sugg.back;
-        pendingCaret.current = s;
-        change(query.slice(0, s) + query.slice(end));
-        setMenu({ caret: s, at: 0 });
+        const [s2, end2] = sugg.back;
+        pendingCaret.current = s2;
+        change(query.slice(0, s2) + query.slice(end2));
+        setMenu({ caret: s2, at: 0 });
       } else if (shown) {
         e.stopPropagation();
         setMenu(null);
@@ -822,12 +841,15 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
   const rootClass = ["lqb", className].filter(Boolean).join(" ");
   const themeAttr = theme === "auto" ? void 0 : theme;
   const blurb = description === void 0 ? labels.description : description;
+  const operatorOf = (it) => it.kind === "operator" ? /^\S+ (=~|!~|!=|=|not contains|contains)$/.exec(it.label)?.[1] : void 0;
   const row = (it, i) => {
     const selected = i === at;
+    const op = operatorOf(it);
     return /* @__PURE__ */ jsxs3(
       "div",
       {
         className: "lqb-sg",
+        "aria-label": op ? `${it.label}, ${it.hint}` : void 0,
         role: "option",
         id: optionId(i),
         "aria-selected": selected,
@@ -837,9 +859,9 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
           accept(i);
         },
         children: [
-          it.icon && FIELD_ICONS[it.icon] && /* @__PURE__ */ jsx3("span", { className: "lqb-sg-ic", "aria-hidden": "true", style: it.iconColor ? { color: it.iconColor } : void 0, children: /* @__PURE__ */ jsx3("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.75", strokeLinecap: "round", strokeLinejoin: "round", children: FIELD_ICONS[it.icon] }) }),
+          it.icon && FIELD_ICONS[it.icon] && /* @__PURE__ */ jsx3("span", { className: "lqb-sg-ic", "aria-hidden": "true", children: /* @__PURE__ */ jsx3("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.75", strokeLinecap: "round", strokeLinejoin: "round", children: FIELD_ICONS[it.icon] }) }),
           it.color && /* @__PURE__ */ jsx3("i", { style: { "--lqb-c": it.color } }),
-          /* @__PURE__ */ jsx3("code", { children: it.label }),
+          /* @__PURE__ */ jsx3("code", { children: op ?? it.label }),
           it.sub && /* @__PURE__ */ jsx3("span", { className: "lqb-hint lqb-sub", children: it.sub }),
           /* @__PURE__ */ jsx3("span", { className: "lqb-hint", children: it.kind === "value" && !showValueCounts ? "" : it.hint ?? "" }),
           bar && selected && it.kind === "value" && /* @__PURE__ */ jsx3("kbd", { className: "lqb-key", children: "Enter" })
@@ -869,6 +891,15 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
       disabled,
       readOnly,
       value: query,
+      onPaste: (e) => {
+        const { selectionStart: s, selectionEnd: end } = e.currentTarget;
+        const text = e.clipboardData.getData("text/plain");
+        if (!/["\\]/.test(text) || !openLineQuote(query.slice(0, s), engine.schema)) return;
+        e.preventDefault();
+        const safe = text.replace(/[\\"]/g, "\\$&");
+        pendingCaret.current = s + safe.length;
+        change(query.slice(0, s) + safe + query.slice(end));
+      },
       onChange: (e) => {
         change(e.target.value);
         if (interactive) setMenu({ caret: e.target.selectionStart ?? e.target.value.length, at: 0 });
@@ -896,10 +927,7 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
   );
   const suggestions = shown && sugg && /* @__PURE__ */ jsxs3("div", { className: ["lqb-sugg", classNames.suggestions].filter(Boolean).join(" "), ref: listRef, id: listId, role: "listbox", "aria-label": labels.ariaLabel, onMouseDown: (e) => e.preventDefault(), children: [
     sugg.items.length > 0 && /* @__PURE__ */ jsxs3("div", { role: "group", "aria-label": sugg.head || labels.ariaLabel, children: [
-      sugg.head && /* @__PURE__ */ jsxs3("div", { className: "lqb-sg-h", "aria-hidden": "true", children: [
-        /* @__PURE__ */ jsx3("span", { children: tint(sugg.head) }),
-        sugg.count != null && /* @__PURE__ */ jsx3("span", { className: "lqb-sg-count", children: labels.available(sugg.count) })
-      ] }),
+      sugg.head && /* @__PURE__ */ jsx3("div", { className: "lqb-sg-h", "aria-hidden": "true", children: /* @__PURE__ */ jsx3("span", { children: tint(sugg.head) }) }),
       sugg.items.map((it, i) => row(it, i))
     ] }),
     !!sugg.more && /* @__PURE__ */ jsx3("div", { className: "lqb-sg-note lqb-sg-more", children: labels.moreValues(sugg.more) }),
@@ -956,9 +984,9 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
     dismiss
   ] }));
   const errorBox = analysis.error && /* @__PURE__ */ jsxs3("div", { className: "lqb-error", id: errorId, role: "alert", children: [
-    bar && /* @__PURE__ */ jsx3("span", { className: "lqb-nf-ic lqb-err-ic", "aria-hidden": "true", children: /* @__PURE__ */ jsx3("svg", { ...ICON, width: 14, height: 14, children: FIELD_ICONS.error }) }),
+    bar && /* @__PURE__ */ jsx3("span", { className: "lqb-err-ic", "aria-hidden": "true", children: "!" }),
     /* @__PURE__ */ jsx3("span", { className: "lqb-err-text", children: analysis.error }),
-    analysis.fix != null && interactive && /* @__PURE__ */ jsx3("button", { type: "button", className: "lqb-fix", "aria-label": labels.useFix(analysis.fix), onClick: () => commit(analysis.fix), children: analysis.fix })
+    analysis.fix != null && interactive && /* @__PURE__ */ jsx3("div", { className: "lqb-fixes", children: [{ fix: analysis.fix, label: analysis.fixLabel }, ...analysis.otherFix ? [analysis.otherFix] : []].map(({ fix, label }) => /* @__PURE__ */ jsx3("button", { type: "button", className: "lqb-fix", "aria-label": labels.useFix(fix), onMouseDown: (e) => e.preventDefault(), onClick: () => commit(fix), children: bar ? label ?? `Use ${fix}` : fix }, fix)) })
   ] });
   const logqlPanel = showLogql && logqlOpen && !analysis.error && /* @__PURE__ */ jsxs3("div", { className: "lqb-logql", children: [
     analysis.logql.branches.map((branch, i) => /* @__PURE__ */ jsxs3("div", { children: [
@@ -1003,7 +1031,7 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
     const paint = (text, key) => {
       const out = [];
       let last = 0;
-      for (const m of text.matchAll(/(^|[\s(,])(-?)([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=|:))/g)) {
+      for (const m of text.matchAll(/(^|[\s(,])(-?)([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=|:)|\s+(?:not\s+)?contains(?![^\s\x22]))/g)) {
         if (!engine.schema.alias.has(m[3].toLowerCase())) continue;
         const s = m.index + m[1].length + m[2].length;
         out.push(
@@ -1024,7 +1052,7 @@ var LogQLQueryBox = forwardRef(function LogQLQueryBox2(props, ref) {
       "\u200B"
     ] : [...paint(query, "q"), "\u200B"];
     const flat = (text) => text.replace(/\s+/g, " ").trim();
-    const raw = stack && !bad && query.includes("\n") ? query.split("\n").map(flat).filter(Boolean) : !bad && analysis.parsed.children.length ? analysis.parsed.children.map((n) => flat(n.spans.map(([a, b]) => query.slice(a, b)).join(" "))) : [flat(query)];
+    const raw = stack && !bad && query.includes("\n") ? query.split("\n").map(flat).filter(Boolean) : !bad && analysis.parsed.children.length ? analysis.parsed.children.map((n) => (/\sAND\s+$/.test(query.slice(0, n.spans[0][0])) ? "AND " : "") + flat(n.spans.map(([a, b]) => query.slice(a, b)).join(" "))) : [flat(query)];
     const pieces = raw.map((l) => l.replace(/,$/, ""));
     const autoName = analysis.parsed.children.map((n) => n.type === "cond" ? n.parts ? n.parts.map((p) => p.v).join(", ") : String(n.value) : engine.chipText(n)).filter(Boolean).join(" \xB7 ").slice(0, 80);
     const failed = (e) => e instanceof Error ? e.message : String(e);

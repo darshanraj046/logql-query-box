@@ -6,7 +6,7 @@ import type { CompileResult, Cond, QueryNode } from './types'
 export const MAX_BRANCHES = 12
 
 const INLINE_I = /^\(\?[imsU]*i[imsU]*(?:-[imsU]+)?\)/
-const RAW_SAFE = /^[\w .:,;=-]+$/
+const RAW_UNSAFE = /[^\w .:,;=-]+/
 
 function countBranches(n: QueryNode): number {
   if (n.type === 'cond') return 1
@@ -203,7 +203,11 @@ function rawHint(n: QueryNode, schema: ResolvedSchema): string | null {
   }
   if (u.field !== schema.lineField || isNegative(u) || u.op === 'regex') return null
   const terms = u.op === 'in' ? listOf(u) : [valOf(u)]
-  return terms.every((v) => RAW_SAFE.test(v)) ? terms.map(reEsc).join('|') : null
+  const runs = terms.map((v) => {
+    const run = v.split(RAW_UNSAFE).reduce((a, b) => (b.length > a.length ? b : a), '')
+    return run === v || run.trim().length >= 3 ? run : ''
+  })
+  return runs.every(Boolean) ? runs.map(reEsc).join('|') : null
 }
 
 function fitsOneQuery(n: QueryNode, schema: ResolvedSchema): boolean {

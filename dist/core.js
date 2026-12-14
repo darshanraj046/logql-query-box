@@ -575,6 +575,8 @@ function chipText(n, schema) {
   const L = listOf(n);
   if (n.field === schema.lineField) {
     if (n.op === "contains") return `\u201C${v}\u201D`;
+    if (n.op === "eq") return `is \u201C${v}\u201D`;
+    if (n.op === "neq") return `is not \u201C${v}\u201D`;
     if (n.op === "not_contains") return `not \u201C${v}\u201D`;
     if (n.op === "regex") return `/${v}/`;
     return `not /${v}/`;
@@ -602,7 +604,7 @@ function chipLabel(text) {
 // src/core/compile.ts
 var MAX_BRANCHES = 12;
 var INLINE_I = /^\(\?[imsU]*i[imsU]*(?:-[imsU]+)?\)/;
-var RAW_SAFE = /^[\w .:,;=-]+$/;
+var RAW_UNSAFE = /[^\w .:,;=-]+/;
 function countBranches(n) {
   if (n.type === "cond") return 1;
   const parts = n.children.map(countBranches);
@@ -778,7 +780,11 @@ function rawHint(n, schema) {
   }
   if (u.field !== schema.lineField || isNegative(u) || u.op === "regex") return null;
   const terms = u.op === "in" ? listOf(u) : [valOf(u)];
-  return terms.every((v) => RAW_SAFE.test(v)) ? terms.map(reEsc).join("|") : null;
+  const runs = terms.map((v) => {
+    const run = v.split(RAW_UNSAFE).reduce((a, b) => b.length > a.length ? b : a, "");
+    return run === v || run.trim().length >= 3 ? run : "";
+  });
+  return runs.every(Boolean) ? runs.map(reEsc).join("|") : null;
 }
 function fitsOneQuery(n, schema) {
   if (n.type === "cond" || schema.parsedLine) return true;
@@ -837,7 +843,9 @@ function compile(tree, schema, matchCase, maxBranches) {
 
 // src/core/tokenize.ts
 var FIELD = /([A-Za-z_][A-Za-z0-9_.]*):/y;
-var FIELD_EQ = /([A-Za-z_][A-Za-z0-9_.]*)\s*(!=|!~|=~|=|:)\s*/y;
+var WORD_OP = String.raw`\s+(?:not\s+)?contains(?![^\s"])`;
+var eqTerm = (colon = false) => new RegExp(String.raw`([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=${colon ? "|:" : ""})|${WORD_OP})\s*`, "y");
+var FIELD_EQ = eqTerm(true);
 var WORD = /[^\s()]*/y;
 var LIST_ITEM = /[^\s(),]*/y;
 var SPACE = /\s/;
@@ -916,12 +924,17 @@ function tokenize(src, schema) {
     const fieldRe = eq ? FIELD_EQ : FIELD;
     fieldRe.lastIndex = i;
     const m = fieldRe.exec(src);
-    const known = m ? schema.alias.get(m[1].toLowerCase()) : void 0;
-    const rx = !!m && !!known && (m[2] === "=~" || m[2] === "!~");
+    const op = m ? (m[2] ?? "").trim() : "";
+    const wordOp = op.endsWith("contains");
+    let known = m ? schema.alias.get(m[1].toLowerCase()) : void 0;
+    if (wordOp && known !== schema.lineField) known = void 0;
+    const rx = !!m && !!known && (op === "=~" || op === "!~");
+    let exact = false;
     if (m && known) {
       field = known;
       i += m[0].length;
-      if (m[2] === "!=" || m[2] === "!~") neg = !neg;
+      if (op === "!=" || op === "!~" || op.startsWith("not")) neg = !neg;
+      exact = eq && field === schema.lineField && (op === "=" || op === "!=");
     }
     if (field && field !== schema.lineField && !rx && !(src[i] === "/" && regexEndAt(src, i) > 0)) {
       const parts = [];
@@ -1010,7 +1023,7 @@ function tokenize(src, schema) {
       toks.push({ t: "skip", s, e: i });
       continue;
     }
-    toks.push({ t: "term", neg, field, kind, value, quotes, s, e: i });
+    toks.push({ t: "term", neg, field, kind, value, quotes, s, e: i, ...exact ? { exact } : {} });
   }
   return { toks };
 }
@@ -1100,6 +1113,7 @@ function parse(src, schema, known) {
         if (pieces.length > 1) return C(schema.lineField, neg ? "not_regex" : "regex", pieces.map(reEsc).join(".*"));
         return C(schema.lineField, neg ? "not_contains" : "contains", pieces[0]);
       }
+      if (t.exact) return C(schema.lineField, neg ? "neq" : "eq", v);
       return C(schema.lineField, neg ? "not_contains" : "contains", v);
     }
     if (t.kind === "regex") {
@@ -1188,7 +1202,8 @@ function quoteValue(v) {
 }
 function termText(schema, field, parts, neg) {
   const primary = schema.fields.get(field)?.primary ?? field;
-  const head = schema.operator === "=" ? `${primary}${neg ? " != " : " = "}` : `${neg ? "-" : ""}${primary}:`;
+  const word = field === schema.lineField;
+  const head = schema.operator === "=" ? `${primary}${word ? neg ? " not contains " : " contains " : neg ? " != " : " = "}` : `${neg ? "-" : ""}${primary}:`;
   return `${head}${parts.map((p) => p.wild ? p.v : quoteValue(p.v)).join(schema.operator === "=" ? ", " : ",")}`;
 }
 function tidy(q, schema) {
@@ -1279,15 +1294,15 @@ function stackQuery(q, schema) {
     const t = tk.toks[i];
     const last = i === tk.toks.length - 1;
     if (t.t === "term" && t.field && q[t.s] !== "-") {
-      const m = /([A-Za-z_][A-Za-z0-9_.]*)\s*(!=|!~|=~|=)\s*/y;
+      const m = eqTerm();
       m.lastIndex = t.s;
       const hit = m.exec(q);
       if (!hit) return q;
-      rows.push({ name: hit[1], op: hit[2], value: t.parts ? t.parts.map((p) => p.wild ? p.v : quoteValue(p.v)).join(", ") : q.slice(hit.index + hit[0].length, t.e).trimEnd(), comma: !!t.parts });
+      rows.push({ name: hit[1], op: hit[2].trim(), value: t.parts ? t.parts.map((p) => p.wild ? p.v : quoteValue(p.v)).join(", ") : q.slice(hit.index + hit[0].length, t.e).trimEnd(), comma: !!t.parts });
     } else if (last && t.t === "skip") {
-      const hit = /^([A-Za-z_][A-Za-z0-9_.]*)\s*(!=|!~|=~|=)?\s*$/.exec(q.slice(t.s, t.e));
+      const hit = new RegExp(String.raw`^([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=)|${WORD_OP})?\s*$`).exec(q.slice(t.s, t.e));
       if (!hit || !schema.alias.has(hit[1].toLowerCase())) return q;
-      rows.push({ name: hit[1], op: hit[2] ?? "", value: "", comma: false });
+      rows.push({ name: hit[1], op: hit[2]?.trim() ?? "", value: "", comma: false });
     } else if (last && t.t === "term" && !t.field && t.kind === "word" && !t.neg && schema.alias.has(String(t.value).toLowerCase())) {
       rows.push({ name: String(t.value), op: "", value: "", comma: false });
     } else {
@@ -1295,7 +1310,7 @@ function stackQuery(q, schema) {
     }
   }
   const width = Math.max(...rows.map((r) => r.name.length));
-  const opWidth = Math.max(...rows.map((r) => r.op.length));
+  const opWidth = Math.max(0, ...rows.map((r) => r.op.length).filter((n) => n <= 2));
   return rows.map((r, i) => `${r.name.padEnd(width)} ${r.op ? `${r.op.padEnd(opWidth)} ` : ""}${r.value}${r.comma && rows[i + 1]?.op ? "," : ""}`).join("\n");
 }
 
@@ -1426,7 +1441,31 @@ function resolveSchema(schema, baseSelector = {}) {
 
 // src/core/suggest.ts
 var FIELD_TERM = /^([A-Za-z_][A-Za-z0-9_.]*)(:)([\s\S]*)$/;
-var FIELD_TERM_EQ = /^([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=|:)\s*)([\s\S]*)$/;
+var FIELD_TERM_EQ = new RegExp(String.raw`^([A-Za-z_][A-Za-z0-9_.]*)((?:\s*(?:!=|!~|=~|=|:)|${WORD_OP})\s*)([\s\S]*)$`);
+var OPEN_QUOTE = new RegExp(String.raw`(?:^|[\s(])-?([A-Za-z_][A-Za-z0-9_.]*)(\s*!?=|${WORD_OP})\s*"$`);
+function openLineQuote(before, schema) {
+  const m = schema.operator === "=" ? OPEN_QUOTE.exec(before) : null;
+  return m && schema.alias.get(m[1].toLowerCase()) === schema.lineField ? m[2].trim() : null;
+}
+function innerQuotes(query, schema) {
+  if (schema.operator !== "=") return null;
+  for (const t of tokenize(query, schema).toks) {
+    if (t.t !== "term" || t.kind !== "phrase" || t.field && t.field !== schema.lineField) continue;
+    const [open, after] = t.quotes[0];
+    const close = after - 1;
+    if (!/[^\s),"]/.test(query[after] ?? "") || /^(?:AND|OR)(?:[\s(]|$)/.test(query.slice(after))) continue;
+    for (let end = query.indexOf('"', after); end >= 0; end = query.indexOf('"', end + 1)) {
+      const next = /^\)*(?:\s*$|\s+(?:AND|OR)\s|\s+-?\(*([A-Za-z_][A-Za-z0-9_.]*)(?:\s*(?:!=|!~|=~|=)|\s+(?:not\s+)?contains\b))/.exec(query.slice(end + 1));
+      if (/"\s+"/.test(query.slice(close, end + 1))) break;
+      if (query[end - 1] === "\\" || !next || next[1] && !schema.alias.has(next[1].toLowerCase())) continue;
+      if (!/[^\s"]/.test(query.slice(close + 1, end))) break;
+      const text = query.slice(open + 1, end).replace(/\\.|"/g, (m) => m === '"' ? '\\"' : m);
+      return { at: close, fix: query.slice(0, open + 1) + text + query.slice(end) };
+    }
+    return { at: close };
+  }
+  return null;
+}
 var NOTHING = { head: "", items: [], extra: [] };
 function hue(s) {
   let h = 0;
@@ -1473,8 +1512,9 @@ function sortedSaved(saved) {
 function suggest(src, caret, schema, known, extras = {}) {
   const tk = tokenAtCaret(src, caret, schema);
   if (tk.inside) {
-    const quoted = schema.operator === "=" && src[caret] === '"' && src[caret - 1] === '"' ? /(?:^|\s)-?([A-Za-z_][A-Za-z0-9_.]*)\s*!?=\s*"$/.exec(src.slice(0, caret)) : null;
-    return quoted && schema.alias.get(quoted[1].toLowerCase()) === schema.lineField ? { ...NOTHING, note: "Type the exact phrase to find. Delete the quotes to use * as a wildcard." } : NOTHING;
+    const open = src[caret] === '"' ? openLineQuote(src.slice(0, caret), schema) : null;
+    const note = open?.endsWith("contains") ? "Type or paste the text to find. * is read as a plain character." : "Type or paste the whole line.";
+    return open ? { ...NOTHING, note } : NOTHING;
   }
   const items = [];
   const text = tk.text;
@@ -1489,22 +1529,27 @@ function suggest(src, caret, schema, known, extras = {}) {
     if (lead && target) {
       const f = schema.fields.get(target);
       const choices = target === schema.lineField ? [
-        ["=", "Contains this text. Use * as a wildcard"],
-        ["!=", "Does not contain this text"],
-        ["=~", "Matches a pattern (regular expression)"],
-        ["!~", "Does not match a pattern"]
+        ["contains", "has this text"],
+        ["not contains", "does not have this text"],
+        ["=", "whole line is exactly this"],
+        ["!=", "whole line is not this"],
+        ["=~", "matches a regex"],
+        ["!~", "does not match a regex"]
       ] : [
-        ["=", "Is one of the values you pick"],
-        ["!=", "Is not one of the values you pick"],
-        ["=~", "Contains some text, or matches a pattern"],
-        ["!~", "Does not contain the text or match the pattern"]
+        ["=", "is one of the values you pick"],
+        ["!=", "is not one of the values you pick"],
+        ["=~", "contains some text, or matches a regex"],
+        ["!~", "does not contain the text or match the regex"]
       ];
+      const rest = src.slice(caret).trimStart();
+      const quoted = rest.startsWith('"');
+      const end = quoted ? src.length - rest.length : caret;
       for (const [o, hint] of choices) {
         const head = `${src.slice(lead.s, lead.e)} ${o} `;
-        const pair = target === schema.lineField && (o === "=" || o === "!=");
-        items.push({ kind: "operator", label: `${lead.value} ${o}`, hint, replace: [lead.s, caret], text: pair ? `${head}""` : head, ...pair ? { caret: head.length + 1 } : {}, keep: true });
+        const pair = !quoted && target === schema.lineField && o !== "=~" && o !== "!~";
+        items.push({ kind: "operator", label: `${lead.value} ${o}`, hint, replace: [lead.s, end], text: pair ? `${head}""` : head, ...pair ? { caret: head.length + 1 } : {}, keep: true });
       }
-      return { head: `How should ${f.label} match?`, items, extra: [], note: "Press [Enter] to choose how it matches" };
+      return { head: `How should ${f.label} match?`, items, extra: [], back: [lead.s, caret], note: "Press [Esc] to go back to fields" };
     }
   }
   if (text === "-") {
@@ -1589,8 +1634,7 @@ function suggest(src, caret, schema, known, extras = {}) {
         replace,
         text: `${lead}${prior}${quoteValue(o.v)}${eq ? "" : " "}`,
         keep: eq || void 0,
-        icon: field.valueIcons?.[o.v] ?? field.icon,
-        iconColor: field.valueIcons?.[o.v] ? colorOf(field, o.v) : void 0
+        icon: field.valueIcons?.[o.v] ?? field.icon
       });
     }
     const typed = (lc >= 0 ? rest.slice(lc + 1) : rest).trim();
@@ -1604,7 +1648,6 @@ function suggest(src, caret, schema, known, extras = {}) {
       extra: [],
       search: finished ? "" : typed,
       more: hits.length > cap ? hits.length - cap : void 0,
-      count: eq && items.length ? hits.length : void 0,
       finished: finished || void 0,
       back: eq && !typed && !kept.length ? replace : void 0,
       note: !eq ? void 0 : !options.length ? `Type the ${field.label} you want. Use * as a wildcard.` : !items.length ? void 0 : finished ? "Press [Space] to filter by another field" : !typed && !kept.length ? "Press [Esc] to go back to fields" : "Press [Enter] to pick a value, or [,] to add another"
@@ -1630,7 +1673,11 @@ function suggest(src, caret, schema, known, extras = {}) {
     items.push({ kind: "field", label: label.trimEnd(), hint: exampleOf(f, known), replace, text: label, keep: true, icon: f.icon });
   }
   if (eq) {
-    return { head: "Fields", items, extra: [], note: "Press [Enter] to pick a field, then choose a value" };
+    const last = text ? void 0 : tokenize(src.slice(0, caret), schema).toks.filter((t) => t.t !== "skip").pop();
+    const joinable = !!last && (last.t === "term" || last.t === ")") && /\s$/.test(src.slice(0, caret)) && !/^\s*(?:AND|OR)\b/.test(src.slice(caret));
+    const sample = [...schema.fields.values()].find((f) => f.values?.length);
+    const extra2 = (joinable ? [["AND", "both must match"], ["OR", "either can match"]] : []).map(([word, hint]) => ({ kind: "operator", label: word, hint: sample ? `${hint}, e.g. ${word} ${sample.primary} = ${sample.values[0]}` : hint, replace, text: `${word} `, keep: true }));
+    return { head: "Fields", items, extra: extra2, extraHead: joinable ? "Join conditions" : void 0, note: "Press [Enter] to pick a field, then choose a value" };
   }
   items.push({ kind: "field", label: "-", hint: `Exclude, for example -${schema.excludeExample}`, replace, text: "-", keep: true });
   const extra = [];
@@ -1680,8 +1727,15 @@ function createEngine(options = {}) {
     isNegative,
     analyze(query) {
       const parsed = parseQuery(query);
-      const blocked = (error2, errorAt, fix) => ({ query, parsed, error: error2, errorAt, fix, tree: null, logql: NO_LOGQL, filter: null, riskyRegex: false, unknownValues: [] });
-      if (parsed.error) return blocked(parsed.error, parsed.errorAt);
+      const blocked = (error2, errorAt, fix, fixLabel) => ({ query, parsed, error: error2, errorAt, fix, fixLabel, tree: null, logql: NO_LOGQL, filter: null, riskyRegex: false, unknownValues: [] });
+      const loose = innerQuotes(query, schema);
+      if (loose) return blocked('Quotes inside your text need a backslash: \\"', [loose.at, loose.at + 1], loose.fix, "Treat them as text");
+      if (parsed.error) {
+        const at = parsed.errorAt?.[0];
+        const before = at === void 0 ? "" : query.slice(0, at).trimEnd();
+        if (at !== void 0 && query.slice(at) === '"' && before.endsWith('"')) return { ...blocked('Extra " at the end', parsed.errorAt, before, "Remove it"), otherFix: { fix: `${before.slice(0, -1)}\\""`, label: "Keep it as text" } };
+        return blocked(parsed.error, parsed.errorAt);
+      }
       const firstBad = (n2) => n2.type === "cond" ? condProblem(n2) ? n2 : null : n2.children.reduce((hit, c) => hit ?? firstBad(c), null);
       const n = problems(parsed.root).length ? firstBad(parsed.root) : null;
       if (n) {
@@ -1752,7 +1806,7 @@ function createEngine(options = {}) {
         const line = schema.fields.get(schema.lineField)?.primary;
         if (t && line) {
           const raw = query.slice(t.s, t.e);
-          freeText = { value: raw, fix: `${query.slice(0, t.s)}${line} = ${raw}${query.slice(t.e)}` };
+          freeText = { value: raw, fix: `${query.slice(0, t.s)}${line} contains ${raw}${query.slice(t.e)}` };
         }
       }
       return { query, parsed, error, tree, logql, filter: tree ? toFilter(tree) : null, riskyRegex: !!tree && hasRiskyRegex(tree), unknownValues, freeText };
@@ -1769,6 +1823,7 @@ function createEngine(options = {}) {
         if (n.type === "group") return n.children.forEach(walk);
         if (n.field !== schema.lineField) return;
         if (n.op === "contains") sources.push({ s: reEsc(valOf(n)), ci: !matchCase });
+        else if (n.op === "eq") sources.push({ s: `^${reEsc(valOf(n))}$`, ci: !matchCase });
         else if (n.op === "regex" && !isRiskyRegex(valOf(n))) {
           const re = toJsRegex(valOf(n), false, false);
           sources.push({ s: re.source, ci: !matchCase || re.flags.includes("i") });
@@ -1838,12 +1893,12 @@ function createEngine(options = {}) {
       let last = 0;
       for (const t of tokenize(q, schema).toks) {
         if (t.t !== "term" || !t.field) continue;
-        const op = /([A-Za-z_][A-Za-z0-9_.]*)\s*(!=|!~|=~|=)\s*/y;
+        const op = eqTerm();
         op.lastIndex = q[t.s] === "-" ? t.s + 1 : t.s;
         const m = op.exec(q);
         if (!m) continue;
         const values = t.parts && schema.operator === "=" ? t.parts.map((p) => p.wild ? p.v : quoteValue(p.v)).join(", ") : q.slice(m.index + m[0].length, t.e);
-        const text = `${m[1]} ${m[2]} ${values}`;
+        const text = `${m[1]} ${m[2].trim()} ${values}`;
         if (text === q.slice(m.index, t.e)) continue;
         out += q.slice(last, m.index) + text;
         last = t.e;

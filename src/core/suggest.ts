@@ -1,11 +1,36 @@
 import { quoteValue } from './edit'
 import type { ResolvedField, ResolvedSchema } from './schema'
 import { isRiskyRegex, toJsRegex } from './regex'
-import { tokenize } from './tokenize'
-import type { SavedQuery, SuggestExtras, Suggestion, SuggestionList, Token } from './types'
+import { tokenize, WORD_OP } from './tokenize'
+import type { Span, SavedQuery, SuggestExtras, Suggestion, SuggestionList, Token } from './types'
 
 const FIELD_TERM = /^([A-Za-z_][A-Za-z0-9_.]*)(:)([\s\S]*)$/
-const FIELD_TERM_EQ = /^([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=|:)\s*)([\s\S]*)$/
+const FIELD_TERM_EQ = new RegExp(String.raw`^([A-Za-z_][A-Za-z0-9_.]*)((?:\s*(?:!=|!~|=~|=|:)|${WORD_OP})\s*)([\s\S]*)$`)
+const OPEN_QUOTE = new RegExp(String.raw`(?:^|[\s(])-?([A-Za-z_][A-Za-z0-9_.]*)(\s*!?=|${WORD_OP})\s*"$`)
+
+export function openLineQuote(before: string, schema: ResolvedSchema): string | null {
+  const m = schema.operator === '=' ? OPEN_QUOTE.exec(before) : null
+  return m && schema.alias.get(m[1].toLowerCase()) === schema.lineField ? m[2].trim() : null
+}
+export function innerQuotes(query: string, schema: ResolvedSchema): { at: number; fix?: string } | null {
+  if (schema.operator !== '=') return null
+  for (const t of tokenize(query, schema).toks) {
+    if (t.t !== 'term' || t.kind !== 'phrase' || (t.field && t.field !== schema.lineField)) continue
+    const [open, after] = (t.quotes as Span[])[0]
+    const close = after - 1
+    if (!/[^\s),"]/.test(query[after] ?? '') || /^(?:AND|OR)(?:[\s(]|$)/.test(query.slice(after))) continue
+    for (let end = query.indexOf('"', after); end >= 0; end = query.indexOf('"', end + 1)) {
+      const next = /^\)*(?:\s*$|\s+(?:AND|OR)\s|\s+-?\(*([A-Za-z_][A-Za-z0-9_.]*)(?:\s*(?:!=|!~|=~|=)|\s+(?:not\s+)?contains\b))/.exec(query.slice(end + 1))
+      if (/"\s+"/.test(query.slice(close, end + 1))) break
+      if (query[end - 1] === '\\' || !next || (next[1] && !schema.alias.has(next[1].toLowerCase()))) continue
+      if (!/[^\s"]/.test(query.slice(close + 1, end))) break
+      const text = query.slice(open + 1, end).replace(/\\.|"/g, (m) => (m === '"' ? '\\"' : m))
+      return { at: close, fix: query.slice(0, open + 1) + text + query.slice(end) }
+    }
+    return { at: close }
+  }
+  return null
+}
 const NOTHING: SuggestionList = { head: '', items: [], extra: [] }
 
 export type KnownValues = Map<string, Map<string, number | undefined>>
@@ -65,8 +90,9 @@ export function sortedSaved(saved: SavedQuery[]): SavedQuery[] {
 export function suggest(src: string, caret: number, schema: ResolvedSchema, known: KnownValues, extras: SuggestExtras = {}): SuggestionList {
   const tk = tokenAtCaret(src, caret, schema)
   if (tk.inside) {
-    const quoted = schema.operator === '=' && src[caret] === '"' && src[caret - 1] === '"' ? /(?:^|\s)-?([A-Za-z_][A-Za-z0-9_.]*)\s*!?=\s*"$/.exec(src.slice(0, caret)) : null
-    return quoted && schema.alias.get(quoted[1].toLowerCase()) === schema.lineField ? { ...NOTHING, note: 'Type the exact phrase to find. Delete the quotes to use * as a wildcard.' } : NOTHING
+    const open = src[caret] === '"' ? openLineQuote(src.slice(0, caret), schema) : null
+    const note = open?.endsWith('contains') ? 'Type or paste the text to find. * is read as a plain character.' : 'Type or paste the whole line.'
+    return open ? { ...NOTHING, note } : NOTHING
   }
   const items: Suggestion[] = []
   const text = tk.text
@@ -86,23 +112,28 @@ export function suggest(src: string, caret: number, schema: ResolvedSchema, know
       const choices: [string, string][] =
         target === schema.lineField
           ? [
-              ['=', 'Contains this text. Use * as a wildcard'],
-              ['!=', 'Does not contain this text'],
-              ['=~', 'Matches a pattern (regular expression)'],
-              ['!~', 'Does not match a pattern']
+              ['contains', 'has this text'],
+              ['not contains', 'does not have this text'],
+              ['=', 'whole line is exactly this'],
+              ['!=', 'whole line is not this'],
+              ['=~', 'matches a regex'],
+              ['!~', 'does not match a regex']
             ]
           : [
-              ['=', 'Is one of the values you pick'],
-              ['!=', 'Is not one of the values you pick'],
-              ['=~', 'Contains some text, or matches a pattern'],
-              ['!~', 'Does not contain the text or match the pattern']
+              ['=', 'is one of the values you pick'],
+              ['!=', 'is not one of the values you pick'],
+              ['=~', 'contains some text, or matches a regex'],
+              ['!~', 'does not contain the text or match the regex']
             ]
+      const rest = src.slice(caret).trimStart()
+      const quoted = rest.startsWith('"')
+      const end = quoted ? src.length - rest.length : caret
       for (const [o, hint] of choices) {
         const head = `${src.slice(lead.s, lead.e)} ${o} `
-        const pair = target === schema.lineField && (o === '=' || o === '!=')
-        items.push({ kind: 'operator', label: `${lead.value} ${o}`, hint, replace: [lead.s, caret], text: pair ? `${head}""` : head, ...(pair ? { caret: head.length + 1 } : {}), keep: true })
+        const pair = !quoted && target === schema.lineField && o !== '=~' && o !== '!~'
+        items.push({ kind: 'operator', label: `${lead.value} ${o}`, hint, replace: [lead.s, end], text: pair ? `${head}""` : head, ...(pair ? { caret: head.length + 1 } : {}), keep: true })
       }
-      return { head: `How should ${f.label} match?`, items, extra: [], note: 'Press [Enter] to choose how it matches' }
+      return { head: `How should ${f.label} match?`, items, extra: [], back: [lead.s, caret], note: 'Press [Esc] to go back to fields' }
     }
   }
 
@@ -193,8 +224,7 @@ export function suggest(src: string, caret: number, schema: ResolvedSchema, know
         replace,
         text: `${lead}${prior}${quoteValue(o.v)}${eq ? '' : ' '}`,
         keep: eq || undefined,
-        icon: field.valueIcons?.[o.v] ?? field.icon,
-        iconColor: field.valueIcons?.[o.v] ? colorOf(field, o.v) : undefined
+        icon: field.valueIcons?.[o.v] ?? field.icon
       })
     }
     const typed = (lc >= 0 ? rest.slice(lc + 1) : rest).trim()
@@ -208,7 +238,6 @@ export function suggest(src: string, caret: number, schema: ResolvedSchema, know
       extra: [],
       search: finished ? '' : typed,
       more: hits.length > cap ? hits.length - cap : undefined,
-      count: eq && items.length ? hits.length : undefined,
       finished: finished || undefined,
       back: eq && !typed && !kept.length ? replace : undefined,
       note: !eq
@@ -246,7 +275,11 @@ export function suggest(src: string, caret: number, schema: ResolvedSchema, know
     items.push({ kind: 'field', label: label.trimEnd(), hint: exampleOf(f, known), replace, text: label, keep: true, icon: f.icon })
   }
   if (eq) {
-    return { head: 'Fields', items, extra: [], note: 'Press [Enter] to pick a field, then choose a value' }
+    const last = text ? undefined : tokenize(src.slice(0, caret), schema).toks.filter((t) => t.t !== 'skip').pop()
+    const joinable = !!last && (last.t === 'term' || last.t === ')') && /\s$/.test(src.slice(0, caret)) && !/^\s*(?:AND|OR)\b/.test(src.slice(caret))
+    const sample = [...schema.fields.values()].find((f) => f.values?.length)
+    const extra: Suggestion[] = (joinable ? [['AND', 'both must match'], ['OR', 'either can match']] : []).map(([word, hint]) => ({ kind: 'operator', label: word, hint: sample ? `${hint}, e.g. ${word} ${sample.primary} = ${sample.values![0]}` : hint, replace, text: `${word} `, keep: true }))
+    return { head: 'Fields', items, extra, extraHead: joinable ? 'Join conditions' : undefined, note: 'Press [Enter] to pick a field, then choose a value' }
   }
   items.push({ kind: 'field', label: '-', hint: `Exclude, for example -${schema.excludeExample}`, replace, text: '-', keep: true })
   const extra: Suggestion[] = []

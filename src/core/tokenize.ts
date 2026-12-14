@@ -2,7 +2,9 @@ import type { ResolvedSchema } from './schema'
 import type { Span, Token, TokenizeResult, ValuePart } from './types'
 
 const FIELD = /([A-Za-z_][A-Za-z0-9_.]*):/y
-const FIELD_EQ = /([A-Za-z_][A-Za-z0-9_.]*)\s*(!=|!~|=~|=|:)\s*/y
+export const WORD_OP = String.raw`\s+(?:not\s+)?contains(?![^\s"])`
+export const eqTerm = (colon = false) => new RegExp(String.raw`([A-Za-z_][A-Za-z0-9_.]*)(\s*(?:!=|!~|=~|=${colon ? '|:' : ''})|${WORD_OP})\s*`, 'y')
+const FIELD_EQ = eqTerm(true)
 const WORD = /[^\s()]*/y
 const LIST_ITEM = /[^\s(),]*/y
 const SPACE = /\s/
@@ -86,12 +88,17 @@ export function tokenize(src: string, schema: ResolvedSchema): TokenizeResult {
     const fieldRe = eq ? FIELD_EQ : FIELD
     fieldRe.lastIndex = i
     const m = fieldRe.exec(src)
-    const known = m ? schema.alias.get(m[1].toLowerCase()) : undefined
-    const rx = !!m && !!known && (m[2] === '=~' || m[2] === '!~')
+    const op = m ? (m[2] ?? '').trim() : ''
+    const wordOp = op.endsWith('contains')
+    let known = m ? schema.alias.get(m[1].toLowerCase()) : undefined
+    if (wordOp && known !== schema.lineField) known = undefined
+    const rx = !!m && !!known && (op === '=~' || op === '!~')
+    let exact = false
     if (m && known) {
       field = known
       i += m[0].length
-      if (m[2] === '!=' || m[2] === '!~') neg = !neg
+      if (op === '!=' || op === '!~' || op.startsWith('not')) neg = !neg
+      exact = eq && field === schema.lineField && (op === '=' || op === '!=')
     }
 
     if (field && field !== schema.lineField && !rx && !(src[i] === '/' && regexEndAt(src, i) > 0)) {
@@ -182,7 +189,7 @@ export function tokenize(src: string, schema: ResolvedSchema): TokenizeResult {
       toks.push({ t: 'skip', s, e: i })
       continue
     }
-    toks.push({ t: 'term', neg, field, kind, value, quotes, s, e: i })
+    toks.push({ t: 'term', neg, field, kind, value, quotes, s, e: i, ...(exact ? { exact } : {}) })
   }
   return { toks }
 }

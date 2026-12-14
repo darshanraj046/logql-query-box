@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -74,8 +74,8 @@ describe('bar variant', () => {
     await user.click(screen.getByText('level'))
     expect(box()).toHaveValue('level ')
     expect(screen.getByText(exact('How should level match?'))).toBeInTheDocument()
-    expect(opts()).toEqual(['level =', 'level !=', 'level =~', 'level !~'])
-    await user.click(screen.getByText('level !='))
+    expect(opts()).toEqual(['=', '!=', '=~', '!~'])
+    await user.click(screen.getByText((_, el) => el?.tagName === 'CODE' && el.textContent === '!='))
     expect(box()).toHaveValue('level != ')
     expect(opts()).toEqual(['ERROR', 'INFO', 'WARN', 'DEBUG', 'NONE'])
     expect(screen.queryByRole('group', { name: 'Operators' })).toBeNull()
@@ -169,22 +169,23 @@ describe('bar variant', () => {
     expect(document.querySelector('.lqb-sg-keys kbd')).toHaveTextContent('Enter')
     expect(rows().every((r) => r.querySelector('.lqb-sg-ic svg'))).toBe(true)
     await user.keyboard('app = ')
-    expect(document.querySelector('.lqb-sg-count')).toHaveTextContent('3 available')
+    expect(rows()).toHaveLength(3)
+    expect(document.querySelector('.lqb-sg-h')).not.toHaveTextContent('available')
     expect(rows()[0].querySelector('.lqb-sg-ic')).not.toBeNull()
     await user.keyboard('loans-service')
-    expect(document.querySelector('.lqb-sg-count')).toHaveTextContent('2 available')
+    expect(rows()).toHaveLength(2)
     expect(rows()[0]).toHaveAttribute('aria-selected', 'true')
     expect(rows()[0].querySelector('kbd')).toHaveTextContent('Enter')
     expect(rows()[1].querySelector('kbd')).toBeNull()
     expect(document.querySelector('.lqb-sg-keys kbd')).toHaveTextContent('Space')
   })
 
-  it('shows a coloured icon per value and an Enter chip on the highlighted one', async () => {
+  it('shows an icon per value and an Enter chip on the highlighted one', async () => {
     const { user } = setup()
     await user.click(box())
     await user.keyboard('level = ')
     const rows = screen.getAllByRole('option')
-    expect((rows[0].querySelector('.lqb-sg-ic') as HTMLElement).style.color).toBe('rgb(180, 35, 24)')
+    expect(rows[0].querySelector('.lqb-sg-ic')).not.toHaveAttribute('style')
     expect(rows[0]).toHaveAttribute('aria-selected', 'true')
     expect(rows[0].querySelector('kbd')).toHaveTextContent('Enter')
     expect(rows[1].querySelector('kbd')).toBeNull()
@@ -366,7 +367,6 @@ describe('bar variant', () => {
     await user.click(box())
     await user.keyboard(' app = ')
     expect(screen.getAllByRole('option').map((o) => o.querySelector('code')?.textContent)).toEqual(['loans-service', 'cards-service'])
-    expect(document.querySelector('.lqb-sg-count')).toHaveTextContent('2 available')
     await user.keyboard('acc')
     expect(screen.queryAllByRole('option')).toHaveLength(0)
   })
@@ -391,7 +391,7 @@ describe('bar variant', () => {
       await user.keyboard(' ')
       await user.click(screen.getByText('level'))
       expect(box()).toHaveValue('app   = accounts-service\nlevel ')
-      await user.click(screen.getByText('level ='))
+      await user.click(screen.getByText((_, el) => el?.tagName === 'CODE' && el.textContent === '='))
       expect(box()).toHaveValue('app   = accounts-service,\nlevel = ')
       await user.keyboard('WARN')
       expect(box()).toHaveValue('app   = accounts-service,\nlevel = WARN')
@@ -429,6 +429,12 @@ describe('bar variant', () => {
       const { container } = setup({ stacked: true, defaultValue: 'app = accounts-service,\nlevel = WARN,\ncontent =~ check: active=2 idle=8 w' })
       const pieces = [...container.querySelectorAll('.lqb-summary .lqb-piece')].map((p) => p.textContent)
       expect(pieces).toEqual(['app = accounts-service', ', level = WARN', ', content =~ check: active=2 idle=8 w'])
+    })
+
+    it('keeps a typed AND in the closed summary', () => {
+      const { container } = setup({ defaultValue: 'app = accounts-service AND level = WARN' })
+      const pieces = [...container.querySelectorAll('.lqb-summary .lqb-piece')].map((p) => p.textContent)
+      expect(pieces).toEqual(['app = accounts-service', ' AND level = WARN'])
     })
 
     it('leaves mixed queries alone', async () => {
@@ -499,8 +505,8 @@ describe('bar variant', () => {
       expect(card.querySelector('.lqb-nf-fix-title')).toHaveTextContent('Search the log text for cscsdcs')
       await user.click(box())
       await user.keyboard('{Enter}')
-      expect(box()).toHaveValue('content = cscsdcs')
-      expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'content = cscsdcs' }))
+      expect(box()).toHaveValue('content contains cscsdcs')
+      expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'content contains cscsdcs' }))
     })
 
     it('shows the card again when Run is pressed after dismissing it', async () => {
@@ -611,14 +617,87 @@ describe('bar variant', () => {
     expect(box()).toHaveValue('traceId = abc123')
   })
 
+  it('keeps quotes and backslashes of a line pasted inside the quotes', async () => {
+    const { user } = setup()
+    await user.click(box())
+    await user.click(screen.getByText('content'))
+    await user.click(screen.getByText((_, el) => el?.tagName === 'CODE' && el.textContent === 'contains'))
+    expect(box()).toHaveValue('content contains ""')
+    await user.paste('said "no" at C:\\tmp')
+    expect(box()).toHaveValue('content contains "said \\"no\\" at C:\\\\tmp"')
+  })
+
+  it('steps over the closing quote and offers to remove a stray one', async () => {
+    const { user, onExecute } = setup()
+    await user.click(box())
+    await user.click(screen.getByText('content'))
+    await user.click(screen.getByText((_, el) => el?.tagName === 'CODE' && el.textContent === 'contains'))
+    await user.keyboard('done"')
+    expect(box()).toHaveValue('content contains "done"')
+    await user.keyboard('"')
+    expect(document.querySelector('.lqb-error')).toHaveTextContent('Extra " at the end')
+    expect(document.querySelector('.lqb-sg-err')).toBeNull()
+    await user.click(screen.getByText('Keep it as text'))
+    expect(box()).toHaveValue('content contains "done\\""')
+    await user.clear(box())
+    await user.paste('content contains "done""')
+    await user.click(screen.getByText('Remove it'))
+    expect(box()).toHaveValue('content contains "done"')
+    expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'content contains "done"' }))
+  })
+
+  it('asks for a backslash before quotes inside the text and adds it', async () => {
+    const { user } = setup()
+    await user.click(box())
+    await user.paste('content contains "say "hi" now" app = a')
+    expect(document.querySelector('.lqb-error')).toHaveTextContent('Quotes inside your text need a backslash: \\"')
+    await user.click(document.querySelector('.lqb-fix') as HTMLElement)
+    expect(box()).toHaveValue('content contains "say \\"hi\\" now" app = a')
+    expect(document.querySelector('.lqb-error')).toBeNull()
+  })
+
+  it('still blocks inner quotes it cannot fix, and leaves valid queries alone', async () => {
+    const { user } = setup()
+    await user.click(box())
+    await user.paste('content contains "say "hi" now" foo')
+    expect(document.querySelector('.lqb-error')).toHaveTextContent('Quotes inside your text need a backslash')
+    expect(document.querySelector('.lqb-fix')).toBeNull()
+    await user.clear(box())
+    await user.paste('content contains "a"OR content contains "b"')
+    expect(document.querySelector('.lqb-error')).toBeNull()
+  })
+
+  it('keeps the quoted text when the operator is picked again', async () => {
+    const { user } = setup()
+    await user.click(box())
+    await user.paste('content  "done"')
+    const el = box() as HTMLTextAreaElement
+    el.setSelectionRange(8, 8)
+    fireEvent.select(el)
+    await user.keyboard('{ArrowLeft}{ArrowRight}')
+    await user.click(screen.getByText((_, n) => n?.tagName === 'CODE' && n.textContent === 'contains'))
+    expect(box()).toHaveValue('content contains "done"')
+  })
+
+  it('offers AND and OR after a finished condition', async () => {
+    const { user } = setup()
+    await user.click(box())
+    await user.paste('content contains "done" ')
+    await user.keyboard('{ArrowLeft}{ArrowRight}')
+    expect(screen.getByRole('group', { name: 'Join conditions' })).toBeInTheDocument()
+    await user.click(screen.getByText((_, n) => n?.tagName === 'CODE' && n.textContent === 'OR'))
+    expect(box()).toHaveValue('content contains "done" OR ')
+    expect(screen.queryByRole('group', { name: 'Join conditions' })).toBeNull()
+  })
+
   it('explains what to type where there are no values', async () => {
     const { user } = setup()
     await user.click(box())
     await user.click(screen.getByText('content'))
-    await user.click(screen.getByText('content ='))
+    await user.click(screen.getByText((_, el) => el?.tagName === 'CODE' && el.textContent === '='))
     expect(box()).toHaveValue('content = ""')
     expect((box() as HTMLTextAreaElement).selectionStart).toBe(11)
-    expect(document.querySelector('.lqb-sg-note')).toHaveTextContent(/exact phrase.*\* as a wildcard/)
+    expect(document.querySelector('.lqb-sg-note')).toHaveTextContent(/whole line/)
     await user.keyboard('{Control>}a{/Control}content =~ ')
     expect(document.querySelector('.lqb-sg-note')).toHaveTextContent(/regular expression, for example timeout\|refused/)
     expect(screen.getAllByRole('option').map((o) => o.querySelector('code')?.textContent)).toEqual(['^ …', '… $', '^ … $', '… | …', '… .* …', '\\b … \\b', '(?i) …', '\\Q … \\E'])
@@ -1004,7 +1083,7 @@ describe('0.5.1 errors', () => {
     await user.keyboard('level, ERROR')
     expect(screen.getByRole('alert')).toHaveTextContent('“level” is a field, so it needs an operator, like level = ERROR.')
     expect(document.querySelector('.lqb-hl-bad')).toHaveTextContent('level')
-    expect(document.querySelector('.lqb-sg-err')).toHaveTextContent('“level” is a field, so it needs an operator')
+    expect(document.querySelector('.lqb-sg-err')).toBeNull()
     expect(screen.getByRole('button', { name: 'Run query' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Change the filter to level = ERROR and run it' }))
     expect(box()).toHaveValue('level = ERROR')

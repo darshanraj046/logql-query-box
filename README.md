@@ -105,7 +105,7 @@ With a `parser` on the schema, an OR stays in one query whenever LogQL can expre
 
 Half typed input stays valid, so `a OR` or `level:` never shows an error while someone is still typing.
 
-With `operator: '='`, a name that is not a field, written with an operator, such as `nnjnd = x`, is an error that lists the fields and says to quote the text. `key=value` without spaces is still plain text. Add `freeText: false` to the schema to go further in the bar variant: a bare word or phrase is not searched either. The box shows a "This is not a field" card with a one-click `content = ...` fix, and `analysis.freeText` carries the word and the rewritten query.
+With `operator: '='`, a name that is not a field, written with an operator, such as `nnjnd = x`, is an error that lists the fields and says to quote the text. `key=value` without spaces is still plain text. Add `freeText: false` to the schema to go further in the bar variant: a bare word or phrase is not searched either. The box shows a "This is not a field" card with a one-click `content contains ...` fix, and `analysis.freeText` carries the word and the rewritten query.
 
 With `operator: '='`, a field name followed by one of its values but no operator, such as `level ERROR` or `level, ERROR`, is an error instead of a silent text search. The box underlines the field and offers `level = ERROR` as a one-click fix. Quote the word, `"level"`, to search the log text for it. The check only fires when the next word is a known value of that field, or the field name ends with a comma, or the field has no known values to compare with, so ordinary text such as `error app crashed` still searches the log text.
 
@@ -230,7 +230,7 @@ Other field options: `values` (a fixed list), `synonyms` (`{ prod: 'production' 
 
 After `=~` or `!~`, the bar lists the pattern helpers for every field: Position (`^ …`, `… $`, `^ … $`) and Combining text (`… | …`, `… .* …`, `\b … \b`, `(?i) …`, `\Q … \E`). Each inserts the marker and leaves the caret where the text goes.
 
-In the bar variant with `operator: '='`, every suggestion row can carry an icon. `icon` names one for the field and its values, and `valueIcons` names one per value, such as `{ ERROR: 'error', WARN: 'warn' }`, tinted by the field's `color` function. Built in: `tag` (the default for a field), `lines` (the default for the line field), `bars`, `cube`, `code`, `trace`, `span`, `error`, `warn`, `info`, `terminal` and `pulse`.
+In the bar variant with `operator: '='`, every suggestion row can carry an icon. `icon` names one for the field and its values, and `valueIcons` names one per value, such as `{ ERROR: 'error', WARN: 'warn' }`. Icons are muted and take the accent colour on the highlighted row. Built in: `tag` (the default for a field), `lines` (the default for the line field), `bars`, `cube`, `code`, `trace`, `span`, `error`, `warn`, `info`, `terminal` and `pulse`.
 
 ### Value groups
 
@@ -476,7 +476,7 @@ Things to know when wiring it:
 
 ### Highlighting what matched
 
-`engine.highlightPattern(analysis.tree)` returns one `RegExp` for every text and pattern filter on the line field (`content = security`, `content = *timeout*`, `content =~ time(out|d)`, plain words), or `null`. Negated filters are left out, because they match nothing on the rows you show. Use the `analysis` from `onExecute` so the marks follow the query that ran, not the one being typed:
+`engine.highlightPattern(analysis.tree)` returns one `RegExp` for every text and pattern filter on the line field (`content contains security`, `content contains *timeout*`, `content =~ time(out|d)`, plain words), or `null`. Negated filters are left out, because they match nothing on the rows you show. Use the `analysis` from `onExecute` so the marks follow the query that ran, not the one being typed:
 
 ```tsx
 const mark = analysis && engine.highlightPattern(analysis.tree)
@@ -514,8 +514,11 @@ Set `operator: '='` on the schema to write `level = ERROR, WARN` instead of `lev
 | `content =~ timeout\|refused` | Regular expression found anywhere in the line |
 | `app = /checkout-.*/` | Slashes also mean a regular expression |
 | `app.type = JAVA` | Aliases may contain dots. Loki label names still may not. |
-| `content = *SocketTimeoutException*` | Line contains the text. `*` inside the text is a wildcard. |
-| `content = "nearing capacity"` | Line contains the phrase |
+| `content contains "nearing capacity"` | Line contains the text |
+| `content not contains "debug"` | Line does not contain the text |
+| `content contains *Timeout*` | Without quotes, `*` is a wildcard |
+| `content = "Completed 200 OK"` | The whole line is exactly this |
+| `content != "Completed 200 OK"` | The line is anything but this |
 | `level = INFO,ERROR, app = a,b` | A comma list may continue after a space or a new line, until the next field |
 
 ```ts

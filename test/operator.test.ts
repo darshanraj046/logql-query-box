@@ -31,7 +31,7 @@ describe('operator "="', () => {
     ['app.type = JAVA,NODE', and(cond('serviceType', 'in', ['JAVA', 'NODE']))],
     ['level:error', and(cond('logLevel', 'eq', 'ERROR'))],
     ['content = *SocketTimeoutException*', and(cond('content', 'contains', 'SocketTimeoutException'))],
-    ['content = "nearing capacity"', and(cond('content', 'contains', 'nearing capacity'))],
+    ['content = "nearing capacity"', and(cond('content', 'eq', 'nearing capacity'))],
     ['content = conn*refused', and(cond('content', 'regex', 'conn.*refused'))],
     ['content != *debug*', and(cond('content', 'not_contains', 'debug'))],
     ['level = INFO,ERROR,\n app = passive-scan-consumer,security-insights-worker', and(cond('logLevel', 'in', ['INFO', 'ERROR']), cond('serviceName', 'in', ['passive-scan-consumer', 'security-insights-worker']))],
@@ -91,11 +91,12 @@ describe('operator "="', () => {
       ['app !~', 'app !~ ', [0, 4]]
     ])
     expect(s.items.every((i) => i.kind === 'operator' && i.keep && i.hint)).toBe(true)
-    expect(e.suggest('level = ERROR content  ', 23).items.map((i) => i.text)).toEqual(['content = ""', 'content != ""', 'content =~ ', 'content !~ '])
-    expect(e.suggest('level = ERROR content  ', 23).items.map((i) => i.caret)).toEqual([11, 12, undefined, undefined])
-    expect(e.suggest('content = ""', 11).note).toMatch(/exact phrase/)
+    expect(e.suggest('level = ERROR content  ', 23).items.map((i) => i.text)).toEqual(['content contains ""', 'content not contains ""', 'content = ""', 'content != ""', 'content =~ ', 'content !~ '])
+    expect(e.suggest('level = ERROR content  ', 23).items.map((i) => i.caret)).toEqual([18, 22, 11, 12, undefined, undefined])
+    expect(e.suggest('content = ""', 11).note).toMatch(/whole line/)
+    expect(e.suggest('content not contains ""', 22).note).toMatch(/text to find/)
     expect(e.suggest('app = ""', 7).note).toBeUndefined()
-    expect(e.suggest('level = ERROR content ', 22).items[0].hint).toMatch(/Contains this text/)
+    expect(e.suggest('level = ERROR content ', 22).items[0].hint).toMatch(/has this text/)
     expect(e.suggest('-app ', 5).items[1].text).toBe('-app != ')
     expect(e.suggest('timeout ', 8).head).toBe('Fields')
     expect(e.suggest('app = app ', 10).head).toBe('Fields')
@@ -245,7 +246,7 @@ describe('operator "="', () => {
   })
 
   it('highlights with the same case rule as the search', () => {
-    const q = 'content = pool'
+    const q = 'content contains pool'
     const loose = e.highlightPattern(e.analyze(q).tree) as RegExp
     expect(loose.flags).toBe('giu')
     expect('Connection pool maxPoolSize'.match(loose)).toEqual(['pool', 'Pool'])
@@ -256,7 +257,7 @@ describe('operator "="', () => {
     const inline = strict.highlightPattern(strict.analyze('content =~ (?i)pool').tree) as RegExp
     expect(inline.flags).toBe('giu')
     expect('Connection pool maxPoolSize'.match(inline)).toEqual(['pool', 'Pool'])
-    const mixed = strict.highlightPattern(strict.analyze('content =~ (?i)pool content = Connection').tree) as RegExp
+    const mixed = strict.highlightPattern(strict.analyze('content =~ (?i)pool content contains Connection').tree) as RegExp
     expect('Connection pool maxPoolSize connection'.match(mixed)).toEqual(expect.arrayContaining(['Connection', 'pool', 'Pool']))
   })
 
@@ -277,11 +278,40 @@ describe('operator "="', () => {
     }
   })
 
+  it('keeps contains and the whole line apart on the line field', () => {
+    const line = '[exec-338] given [application/json, application/*+json] and "x"'
+    const typed = `"${line.replace(/[\\"]/g, '\\$&')}"`
+    expect(tree(`content contains ${typed}`)).toEqual(and(cond('content', 'contains', line)))
+    expect(tree(`content not contains ${typed}`)).toEqual(and(cond('content', 'not_contains', line)))
+    expect(tree(`content = ${typed}`)).toEqual(and(cond('content', 'eq', line)))
+    expect(tree(`content != ${typed}`)).toEqual(and(cond('content', 'neq', line)))
+    expect(tree('level = ERROR content contains a')).toEqual(and(cond('logLevel', 'eq', 'ERROR'), cond('content', 'contains', 'a')))
+    expect(tree('app = billing content contains "a"')).toMatchObject({ op: 'AND', children: [{ field: 'serviceName' }, { field: 'content', op: 'contains' }] })
+    expect(e.combine('content  not contains  "a"')).toBe('content not contains "a"')
+    expect(e.stack('level = ERROR content not contains "a"')).toBe('level   = ERROR,\ncontent not contains "a"')
+  })
+
+  it('filters the raw line on the longest plain run of a quoted phrase before parsing', () => {
+    const parsed = createEngine({ schema: { parser: 'json', operator: '=', fields: { content: { label: 'content', kind: 'line', parsed: true, aliases: ['content'] } } }, baseSelector: { index: 'a' }, matchCase: true })
+    const logql = (q: string) => parsed.analyze(q).logql.branches[0]
+    expect(logql('content contains "[req=1] o.s.Servlet - Completed 200 OK"')).toContain('|~ " o\\\\.s\\\\.Servlet - Completed 200 OK"\n  | json content')
+    expect(logql('content = "a/b given [x]"')).toContain('|~ "b given "')
+    expect(logql('content contains "[a] (b)"')).not.toContain('|~')
+    expect(logql('content not contains "[req=1] done"')).not.toContain('|~')
+  })
+
+  it('highlights the whole line for an exact match only', () => {
+    const exact = createEngine({ schema: { parser: 'json', operator: '=', fields: { content: { label: 'content', kind: 'line', parsed: true, aliases: ['content'] } } }, baseSelector: { index: 'a' }, matchCase: true })
+    const hl = (line: string) => line.match(exact.highlightPattern(exact.analyze('content = "No rate for [XYZ]"').tree) as RegExp)
+    expect(hl('No rate for [XYZ]')).toEqual(['No rate for [XYZ]'])
+    expect(hl('WARN No rate for [XYZ]')).toBeNull()
+  })
+
   it('can refuse bare words and offer a content filter instead', () => {
     const strict = createEngine({ schema: { ...schema, freeText: false }, baseSelector: { index: 'a' } })
-    expect(strict.analyze('cscsdcs').freeText).toEqual({ value: 'cscsdcs', fix: 'content = cscsdcs' })
+    expect(strict.analyze('cscsdcs').freeText).toEqual({ value: 'cscsdcs', fix: 'content contains cscsdcs' })
     expect(strict.analyze('cscsdcs').error).toBeNull()
-    expect(strict.analyze('level = ERROR "a b"').freeText).toEqual({ value: '"a b"', fix: 'level = ERROR content = "a b"' })
+    expect(strict.analyze('level = ERROR "a b"').freeText).toEqual({ value: '"a b"', fix: 'level = ERROR content contains "a b"' })
     for (const q of ['level = ERROR', 'level', 'content = timeout', '-word', '']) expect(strict.analyze(q).freeText, q).toBeUndefined()
     expect(e.analyze('cscsdcs').freeText).toBeUndefined()
   })
