@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.0
+
+Breaking:
+
+- In `=` mode, `content = x` and `content != x` on the line field now compare the whole line (ignoring case unless `matchCase` is set). Before, they meant the line contains the text. Use `content contains x` and `content not contains x` for that. Saved queries that use `content =` or `content !=` need updating.
+- The "N available" count in list headings is gone, with the `labels.available` option and the `count` field of `Suggestions`.
+- Value icons are no longer tinted by the field's `color` function, and `Suggestion.iconColor` is removed.
+
+Added:
+
+- `contains` and `not contains` for the line field. The operator list writes the quotes and puts the caret between them.
+- `AND` and `OR` are offered after a finished condition.
+- Quotes inside quoted text are reported instead of silently splitting the search, and a stray quote at the end has one click fixes (`Analysis.fixLabel` and `Analysis.otherFix`). Pasting between quotes escapes the pasted quotes.
+- `engine.highlightPattern()` marks whole-line `=` matches.
+
+Changed:
+
+- The operator list has no header count and no Enter chip on its rows, and changing the operator keeps the typed text.
+- The closed bar shows a typed `AND`.
+- The query error in the bar is a one line card with its fix buttons on the right.
+- The line prefilter is also used for text with punctuation when a plain run of three or more characters can be taken from it.
+
 ## 0.6.5
 
 Changed:
